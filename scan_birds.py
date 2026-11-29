@@ -96,6 +96,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--threshold", type=float, default=0.5, help="Top-1 uncertainty threshold (default: 0.5)")
     parser.add_argument("--min-bbox-area-ratio", type=float, default=DEFAULT_MIN_BBOX_AREA_RATIO,
                         help="Skip MegaDetector boxes below this fraction of the original image area (default: 0.0003)")
+    parser.add_argument("--max-additional-det-index", type=int, default=None,
+                        help="Maximum original detection index for additional classification (default: unlimited; minimum: 1)")
     parser.add_argument("--device", default="mps", help="BioCLIP device, e.g. mps or cpu (default: mps)")
     parser.add_argument("--model", choices=("bioclip2", "bioclip25"), default="bioclip25", help="Model to use (default: bioclip25)")
     crop_group = parser.add_mutually_exclusive_group()
@@ -122,6 +124,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--threshold must be between 0 and 1")
     if not 0 <= args.min_bbox_area_ratio <= 1:
         parser.error("--min-bbox-area-ratio must be between 0 and 1")
+    if args.max_additional_det_index is not None and args.max_additional_det_index < 1:
+        parser.error("--max-additional-det-index must be at least 1")
     return args
 
 
@@ -559,6 +563,9 @@ def write_reports(
     diagnostics: dict[str, dict[str, Any]] | None = None,
     min_bbox_area_ratio: float = DEFAULT_MIN_BBOX_AREA_RATIO,
     small_bbox_detections_skipped: int = 0,
+    max_additional_det_index: int | None = None,
+    max_index_detections_skipped: int = 0,
+    additional_below_threshold: int = 0,
 ) -> float:
     report_started = time.perf_counter()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -644,6 +651,9 @@ def write_reports(
         f"Failed: {len(failures)}",
         f"Small bbox detections skipped: {small_bbox_detections_skipped}",
         f"Min bbox area ratio: {min_bbox_area_ratio:g}",
+        f"Max additional detection index: {max_additional_det_index if max_additional_det_index is not None else 'unlimited'}",
+        f"Detections skipped by additional index limit: {max_index_detections_skipped}",
+        f"Classified additional detections below {ADDITIONAL_SCORE_THRESHOLD:.2f}: {additional_below_threshold}",
         f"Distinct primary species: {len(primary_counts)}",
         "",
         "Stage timings (seconds):",
@@ -679,7 +689,7 @@ def main() -> int:
         valid_paths, failures = validate_images(image_paths)
         if not valid_paths:
             print("Writing reports...")
-            write_reports(args.output_dir, args.photo_dir, [], species, failures, len(image_paths), args.threshold, time.perf_counter() - started, stage_timings, min_bbox_area_ratio=args.min_bbox_area_ratio)
+            write_reports(args.output_dir, args.photo_dir, [], species, failures, len(image_paths), args.threshold, time.perf_counter() - started, stage_timings, min_bbox_area_ratio=args.min_bbox_area_ratio, max_additional_det_index=args.max_additional_det_index)
             print("No readable images found; empty reports and run_summary.txt were written.", file=sys.stderr)
             return 2
 
@@ -708,6 +718,8 @@ def main() -> int:
 
         diagnostics: dict[str, dict[str, Any]] = {}
         small_bbox_detections_skipped = 0
+        max_index_detections_skipped = 0
+        additional_below_threshold = 0
         if args.crop:
             from PIL import Image
             import megadetector_utils as md
@@ -746,6 +758,9 @@ def main() -> int:
                         area_ratio = (x2 - x1) * (y2 - y1) / (width * height)
                         if not detection_meets_min_bbox_area_ratio(area_ratio, args.min_bbox_area_ratio):
                             small_bbox_detections_skipped += 1
+                            continue
+                        if args.max_additional_det_index is not None and index > args.max_additional_det_index:
+                            max_index_detections_skipped += 1
                             continue
                         bounds = md.padded_box((x1, y1, x2, y2), DEFAULT_CROP_MARGIN, width, height)
                         if bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
@@ -789,6 +804,8 @@ def main() -> int:
                     if ranked_rows:
                         top1 = max(ranked_rows, key=lambda item: float(item["score"]))
                         candidates.append({"record": record, "prediction": top1})
+                        if record["detection_index"] > 1 and float(top1["score"]) < ADDITIONAL_SCORE_THRESHOLD:
+                            additional_below_threshold += 1
                 primary, use_crop, primary_candidate, additional = select_primary_and_additional(
                     candidates, baseline_top
                 )
@@ -843,7 +860,7 @@ def main() -> int:
             if relative_file_key(source, args.photo_dir) not in successful_keys
         ]
         print("Writing reports...")
-        write_reports(args.output_dir, args.photo_dir, predictions, species, final_failures, len(image_paths), args.threshold, time.perf_counter() - started, stage_timings, diagnostics, args.min_bbox_area_ratio, small_bbox_detections_skipped)
+        write_reports(args.output_dir, args.photo_dir, predictions, species, final_failures, len(image_paths), args.threshold, time.perf_counter() - started, stage_timings, diagnostics, args.min_bbox_area_ratio, small_bbox_detections_skipped, args.max_additional_det_index, max_index_detections_skipped, additional_below_threshold)
         total_seconds = time.perf_counter() - started
         print(f"Reports written to: {args.output_dir.resolve()}")
         print(f"Timings — model load: {stage_timings['model_load']:.3f}s; candidate text: {stage_timings['candidate_text']:.3f}s; image inference: {stage_timings['image_inference']:.3f}s; report writing: {stage_timings['report_writing']:.3f}s; total: {total_seconds:.3f}s.")

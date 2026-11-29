@@ -424,6 +424,14 @@ class CropSelectionTests(unittest.TestCase):
         self.assertEqual(args.model, "bioclip25")
         self.assertEqual(args.top_k, 1)
         self.assertEqual(args.min_bbox_area_ratio, DEFAULT_MIN_BBOX_AREA_RATIO)
+        self.assertIsNone(args.max_additional_det_index)
+
+    def test_additional_index_limit_validation(self) -> None:
+        self.assertEqual(self.parse(["--max-additional-det-index", "30"]).max_additional_det_index, 30)
+        self.assertEqual(self.parse(["--max-additional-det-index", "1"]).max_additional_det_index, 1)
+        for value in ("0", "-1", "1.5"):
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                self.parse(["--max-additional-det-index", value])
 
     def test_min_bbox_area_ratio_can_be_overridden(self) -> None:
         self.assertEqual(self.parse(["--min-bbox-area-ratio", "0.001"]).min_bbox_area_ratio, .001)
@@ -449,6 +457,7 @@ class MainRecoveryTests(unittest.TestCase):
     def run_primary_case(
         self, detections: list[tuple[float, tuple[int, int, int, int]]],
         crop_results: dict[int, tuple[str, float]], baseline_score: float = .8,
+        max_index: int | None = None,
     ) -> tuple[list[dict[str, str]], list[str], list[list[str]]]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -461,6 +470,7 @@ class MainRecoveryTests(unittest.TestCase):
                 model="bioclip25", device="cpu", prompt_count=80, top_k=1,
                 batch_size=4, threshold=.5, crop=True,
                 min_bbox_area_ratio=DEFAULT_MIN_BBOX_AREA_RATIO,
+                max_additional_det_index=max_index,
             )
             species = {
                 name: {"鸟种编号": str(index), "中文名": name, "拉丁学名": name, "英文名称": name}
@@ -529,7 +539,42 @@ class MainRecoveryTests(unittest.TestCase):
                     index = int(Path(crop_file).stem.rsplit("__det", 1)[1])
                     self.assertEqual((name, score), (crop_results[index][0], f"{crop_results[index][1]:.6f}"))
             crop_files = sorted(p.name for p in (output_dir / "diagnostics" / "crop_runtime").glob("*"))
+            self.last_summary = (output_dir / "run_summary.txt").read_text(encoding="utf-8")
             return rows, crop_files, prediction_calls
+
+    def test_additional_index_limit_and_default_preserve_primary_and_provenance(self) -> None:
+        detections = [(.9, (0, 0, 10, 10))] * 33
+        detections[1] = (.9, (0, 0, 1, 1))  # det02 is too small; later indices stay unchanged.
+        detections[32] = (.9, (0, 0, 1, 1))  # Area filtering precedes the index-limit count.
+        results = {1: ("crop1", .8), 3: ("baseline", .89), 30: ("crop2", .91),
+                   31: ("crop2", .99), 32: ("baseline", .95)}
+        default, default_files, _ = self.run_primary_case(detections, results)
+        self.assertEqual(default[0]["additional_species"], "crop2|baseline")
+        self.assertIn("__det31.png", default[0]["additional_crop_files"])
+        self.assertEqual(len(default_files), 31)
+        self.assertIn("Detections skipped by additional index limit: 0", self.last_summary)
+        limited, limited_files, calls = self.run_primary_case(detections, results, max_index=30)
+        self.assertEqual(limited[0]["拉丁学名"], default[0]["拉丁学名"])
+        self.assertEqual(limited[0]["final_source"], default[0]["final_source"])
+        self.assertTrue(limited[0]["selected_crop_file"].endswith("__det01.png"))
+        self.assertEqual(limited[0]["additional_species"], "crop2")
+        self.assertEqual(limited[0]["additional_scores"], "0.910000")
+        self.assertTrue(limited[0]["additional_crop_files"].endswith("__det30.png"))
+        self.assertEqual(len(limited_files), 29)
+        self.assertFalse(any("__det31" in p or "__det32" in p for p in calls[1]))
+        self.assertIn("Small bbox detections skipped: 2", self.last_summary)
+        self.assertIn("Detections skipped by additional index limit: 2", self.last_summary)
+        self.assertIn("Classified additional detections below 0.90: 1", self.last_summary)
+
+    def test_limit_one_preserves_baseline_fallback(self) -> None:
+        rows, files, _ = self.run_primary_case(
+            [(.9, (0, 0, 40, 25)), (.9, (0, 0, 10, 10))],
+            {1: ("crop1", .99), 2: ("crop2", .99)}, max_index=1,
+        )
+        self.assertEqual(rows[0]["拉丁学名"], "baseline")
+        self.assertEqual(rows[0]["crop_top1_species"], "crop1")
+        self.assertEqual(rows[0]["additional_species"], "")
+        self.assertEqual(len(files), 1)
 
     def test_additional_crop_sources_survive_deduplication_and_filters(self) -> None:
         rows, _, _ = self.run_primary_case(
@@ -602,7 +647,7 @@ class MainRecoveryTests(unittest.TestCase):
                 species_file=root / "species.csv", photo_dir=photo_dir, output_dir=output_dir,
                 model="bioclip25", device="cpu", prompt_count=80, top_k=1,
                 batch_size=4, threshold=.5, crop=True,
-                min_bbox_area_ratio=DEFAULT_MIN_BBOX_AREA_RATIO,
+                min_bbox_area_ratio=DEFAULT_MIN_BBOX_AREA_RATIO, max_additional_det_index=None,
             )
             species = {
                 name: {"鸟种编号": str(index), "中文名": name, "拉丁学名": name, "英文名称": name}
@@ -682,7 +727,7 @@ class MainRecoveryTests(unittest.TestCase):
             args = SimpleNamespace(
                 species_file=root / "species.csv", photo_dir=photo_dir, output_dir=output_dir,
                 model="bioclip25", device="cpu", prompt_count=80, top_k=1,
-                batch_size=1, threshold=.5, crop=False, min_bbox_area_ratio=.9,
+                batch_size=1, threshold=.5, crop=False, min_bbox_area_ratio=.9, max_additional_det_index=None,
             )
             species = {
                 "bird": {"鸟种编号": "1", "中文名": "鸟", "拉丁学名": "bird", "英文名称": "Bird"}
@@ -715,7 +760,7 @@ class MainRecoveryTests(unittest.TestCase):
                 species_file=root / "species.csv", photo_dir=photo_dir, output_dir=output_dir,
                 model="bioclip25", device="cpu", prompt_count=80, top_k=1,
                 batch_size=4, threshold=.5, crop=True,
-                min_bbox_area_ratio=DEFAULT_MIN_BBOX_AREA_RATIO,
+                min_bbox_area_ratio=DEFAULT_MIN_BBOX_AREA_RATIO, max_additional_det_index=None,
             )
             species = {
                 "bird": {"鸟种编号": "1", "中文名": "鸟", "拉丁学名": "bird", "英文名称": "Bird"}
@@ -776,7 +821,7 @@ class MainRecoveryTests(unittest.TestCase):
                 species_file=root / "species.csv", photo_dir=photo_dir, output_dir=output_dir,
                 model="bioclip25", device="cpu", prompt_count=80, top_k=1,
                 batch_size=1, threshold=.5, crop=True,
-                min_bbox_area_ratio=DEFAULT_MIN_BBOX_AREA_RATIO,
+                min_bbox_area_ratio=DEFAULT_MIN_BBOX_AREA_RATIO, max_additional_det_index=None,
             )
             species = {
                 "bird": {"鸟种编号": "1", "中文名": "鸟", "拉丁学名": "bird", "英文名称": "Bird"}

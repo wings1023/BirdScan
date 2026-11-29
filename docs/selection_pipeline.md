@@ -8,6 +8,7 @@
 原图 → 图片可读性检查 → 原图 BioCLIP baseline Top-1
      → MegaDetector V6 → animal 类别和 confidence >= 0.15 → 按返回顺序编号 det01、det02…
      → bbox 按原图边界 clamp → 原 bbox 面积占比 < 0.0003 则跳过
+     → 如设置编号上限，跳过原始 det 编号超过上限的框
      → 对保留的 bbox 四边扩 margin 0.30 并再次按图像边界 clamp
      → 保存 diagnostics/crop_runtime 中的 crop → 同一 BioCLIP 模型批量分类，各 crop 取 Top-1
      → 仅 det01 根据 0.08 size gate 决定是否替代 baseline
@@ -21,6 +22,8 @@
 
 MegaDetector 返回的结果仅取 `class_id == 0`（animal），随后保留 confidence `>= 0.15` 的 detection；**之后**按现有顺序从 1 编号。这个编号先于 bbox 面积过滤，因此 det01 被过滤后，det02 仍叫 det02，不会改号。
 
+BirdScan 原本没有 Additional 编号上限；当前本地 Ultralytics 默认 `max_det=300`，YOLOv10 检测头也使用 300 的默认上限，这是上游对检测输出的限制，并非 Additional 专用限制。具体上游行为取决于安装版本和模型。
+
 对于原图宽高 `W × H`，先将 detector 的 `(x1, y1, x2, y2)` 限制在图像边界内，并确保 `x2 >= x1`、`y2 >= y1`。代码计算：
 
 ```text
@@ -28,6 +31,10 @@ bbox_area_ratio = (x2 - x1) × (y2 - y1) / (W × H)
 ```
 
 这里使用的是 **clamp 后、margin 前**的 detector bbox；小于 `--min-bbox-area-ratio` 的 detection 立即跳过。等于或大于阈值的 detection 才扩边、生成并保存 crop，进入 crop 分类。被跳过者不产生本轮 crop、不进入分类或物种选择；跳过次数计入 `Small bbox detections skipped`。当阈值设为 0 时，零面积框可通过面积门槛，但随后的无效 crop 边界检查仍可能跳过它。
+
+可选 `--max-additional-det-index N`（N 为至少 1 的整数，默认不限制）在面积筛选之后、裁剪和分类之前跳过编号大于 N 的框。编号始终是原始编号，det01 不受影响。跳过的框无法产生本轮 additional 或来源路径，可能损失潜在物种；不改变已保留候选的去重规则。`Detections skipped by additional index limit` 只计通过面积门槛后因编号跳过的框；`Classified additional detections below 0.90` 计成功分类且分数低于 0.90 的 det02+ 框，去重前统计，即使与 primary 同种也计入；分类失败和未分类的框不计入。两项是检测框数，不是物种数或照片数。
+
+被跳过的框原本可能是某物种的最高分来源；启用上限后，该物种仍可能由较低编号的框保留，但分数和来源路径可能改变。
 
 默认 margin `m = 0.30`：左、右分别扩原 bbox 宽度的 `m`，上、下分别扩原 bbox 高度的 `m`。下界取 floor，上界取 ceil，并再次 clamp 到图像边界。未触边时，几何上的 crop 宽高各约为 bbox 的 `1 + 2m = 1.6` 倍；像素取整会带来小幅差异。margin 不参与 `bbox_area_ratio`。有效 crop 保存到 `diagnostics/crop_runtime/`，文件名保留原始 detXX 序号。crop 文件保存成功但分类没有返回结果时，该 detection 不成为有效分类候选；分数低本身不算分类失败。
 
@@ -41,6 +48,7 @@ bbox_area_ratio = (x2 - x1) × (y2 - y1) / (W × H)
 | --- | ---: | --- |
 | MegaDetector confidence threshold | `0.15` | detector 调用及 animal detection 筛选；低于它的不编号、不生成 crop。 |
 | `--min-bbox-area-ratio` | `0.0003` | crop 模式的前置硬过滤：小于阈值的原 bbox 不扩边、不保存、不分类、不参与结果；等于阈值保留。 |
+| `--max-additional-det-index` | 不限制 | 可选设置原始检测编号上限；超限框不裁剪、不分类，det01 和 primary 选择不变。 |
 | det01 size gate | `0.08` | 只决定有分类结果的 det01 是否直接替代 baseline；不阻止 crop 生成或推理，也不约束 det02+ additional。 |
 | additional score threshold | `0.90` | 只约束 det02+ 的 additional Top-1；等于阈值保留，不影响 primary。 |
 | crop margin | `0.30` | bbox 四边各扩对应宽/高的 30%，然后边界 clamp；不参与面积占比计算。 |

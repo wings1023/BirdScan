@@ -120,6 +120,7 @@ python scan_birds.py "D:\Photos" --species-file species.xlsx --device cuda
 - --top-k N：原图 BioCLIP 请求的候选数，正式默认值为 1；显式指定大于 1 仅影响内部推理，正式报告仍每张图只输出一行 primary。实验和诊断脚本可独立使用 Top-K。
 - --threshold N：仅用于 uncertain.csv 判定；最终 primary Top-1 score 低于该值时列入该文件，默认 0.5。它不改变 MegaDetector detection threshold。
 - --min-bbox-area-ratio N：跳过原始 detection bbox 面积占原图面积比例小于 N 的检测；默认 0.0003。仅 crop 模式生效，等于门槛的检测会保留。
+- --max-additional-det-index N：仅分类原始编号不超过 N 的检测框以供 additional 使用，例如 `--max-additional-det-index 30`；N 至少为 1，默认不限制。det01 和 primary 选择不受影响；超限框不会生成裁剪图或进行分类，可能漏掉潜在新种。运行摘要分别记录超限跳过数和已分类但低于 0.90 的 det02+ 数量。
 - --output-dir DIR：报告目录。默认 BioCLIP 2.5 写入 reports/bird_report_bioclip25/；BioCLIP 2.0 写入 reports/bird_report/。
 
 报告目录必须位于输入照片目录之外，不能与照片目录相同或位于其子目录中（包括符号链接指向的路径）。

@@ -120,6 +120,7 @@ python scan_birds.py "D:\Photos" --species-file species.xlsx --device cuda
 - --top-k N: candidates requested from original-image BioCLIP, default 1 for the formal workflow; explicit values above 1 affect internal inference only, while the user report still has one primary row per photo. Experiment and diagnostic scripts may use Top-K independently.
 - --threshold N: used only to decide uncertain.csv membership; a final primary Top-1 score below this value is listed there. Default 0.5. It does not change the MegaDetector detection threshold.
 - --min-bbox-area-ratio N: skip detections whose original bbox area divided by original image area is below N; default 0.0003. This applies only when crop is enabled, and detections exactly at the threshold are retained.
+- --max-additional-det-index N: classify detections for additional species only up to original index N, for example `--max-additional-det-index 30`. N must be at least 1; the default is unlimited. det01 and primary selection are unchanged. Higher-index boxes are not cropped or classified, which may miss potential new species. The run summary separately counts index-limit skips and classified det02+ results below 0.90.
 - --output-dir DIR: report directory. By default BioCLIP 2.5 writes to reports/bird_report_bioclip25/ and BioCLIP 2.0 writes to reports/bird_report/.
 
 The report directory must be outside the input photo directory: it cannot be the same directory or a subdirectory, including paths reached through symbolic links.
