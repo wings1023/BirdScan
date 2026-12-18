@@ -1,4 +1,6 @@
 import csv
+import io
+import os
 import sys
 import tempfile
 from types import ModuleType, SimpleNamespace
@@ -26,6 +28,7 @@ from scan_birds import (
     select_primary_and_additional,
     write_reports,
     validate_output_directory,
+    validate_species_report_paths,
 )
 
 
@@ -103,6 +106,50 @@ class OutputDirectoryTests(unittest.TestCase):
             with patch("scan_birds.parse_args", return_value=args), patch("scan_birds.load_species") as load:
                 self.assertEqual(main(), 2)
             load.assert_not_called()
+
+    def test_main_protects_species_file_from_all_csv_reports(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            photos = root / "photos"
+            photos.mkdir()
+            original = "鸟种编号,中文名,拉丁学名,英文名称\n1,麻雀,Passer montanus,Tree Sparrow\n".encode()
+            for name in ("predictions.csv", "species_summary.csv", "uncertain.csv"):
+                with self.subTest(name=name):
+                    table = root / name
+                    table.write_bytes(original)
+                    args = SimpleNamespace(photo_dir=photos, output_dir=root, species_file=table)
+                    with (
+                        patch("scan_birds.parse_args", return_value=args),
+                        patch("scan_birds.load_species") as load,
+                        patch("sys.stderr", new_callable=io.StringIO) as errors,
+                    ):
+                        self.assertEqual(main(), 2)
+                    load.assert_not_called()
+                    self.assertIn(name, errors.getvalue())
+                    self.assertIn("--output-dir", errors.getvalue())
+                    self.assertEqual(table.read_bytes(), original)
+
+    def test_species_file_hard_link_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            table = root / "species.csv"
+            table.touch()
+            try:
+                os.link(table, root / "species_summary.csv")
+            except OSError as exc:
+                self.skipTest(f"Hard links unavailable: {exc}")
+            with self.assertRaisesRegex(ValueError, "would overwrite"):
+                validate_species_report_paths(table, root)
+
+    def test_independent_species_file_can_reuse_report_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reports = root / "reports"
+            reports.mkdir()
+            (reports / "species_summary.csv").touch()
+            for table in (root / "species_summary.csv", reports / "species.csv"):
+                table.touch()
+                validate_species_report_paths(table, reports)
 
 
 class LoadSpeciesTests(unittest.TestCase):

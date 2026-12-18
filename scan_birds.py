@@ -25,6 +25,9 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 REQUIRED_COLUMNS = ("鸟种编号", "中文名", "拉丁学名", "英文名称")
 REQUIRED_VALUE_COLUMNS = ("鸟种编号", "拉丁学名")
 CSV_ENCODING = "utf-8-sig"
+PREDICTIONS_CSV = "predictions.csv"
+SPECIES_SUMMARY_CSV = "species_summary.csv"
+UNCERTAIN_CSV = "uncertain.csv"
 XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 CACHE_FORMAT_VERSION = 1
 CACHE_DIR = Path.home() / ".cache" / "birdscan"
@@ -339,6 +342,22 @@ def validate_output_directory(photo_dir: Path, output_dir: Path) -> None:
     )
 
 
+def validate_species_report_paths(species_file: Path, output_dir: Path) -> None:
+    """Protect the input table even when a report aliases it through a link."""
+    for name in (PREDICTIONS_CSV, SPECIES_SUMMARY_CSV, UNCERTAIN_CSV):
+        report = output_dir / name
+        try:
+            conflict = report.samefile(species_file)
+        except FileNotFoundError:
+            # Reports need not exist yet. load_species checks for missing input.
+            continue
+        if conflict:
+            raise ValueError(
+                f"Report {report} would overwrite --species-file {species_file}. "
+                "Choose a different --output-dir."
+            )
+
+
 def build_classifier(labels: list[str], device: str) -> tuple[Any, float, bool, Path]:
     """Load BioCLIP once and reuse a validated local candidate-text cache when possible."""
     import torch
@@ -600,7 +619,7 @@ def write_reports(
 
     for file_name, file_rows in sorted(by_file.items()):
         rows.append({**file_rows[0], "file_name": file_name})
-    write_csv(output_dir / "predictions.csv", prediction_fields, rows)
+    write_csv(output_dir / PREDICTIONS_CSV, prediction_fields, rows)
 
     primary_rows = {file_name: file_rows[0] for file_name, file_rows in by_file.items() if file_rows}
     primary_counts = Counter(row["拉丁学名"] for row in primary_rows.values())
@@ -633,14 +652,14 @@ def write_reports(
             "best_image": image_name,
         })
     summary_fields = [*REQUIRED_COLUMNS, "primary_count", "additional_count", "max_score", "best_image"]
-    write_csv(output_dir / "species_summary.csv", summary_fields, summary_rows)
+    write_csv(output_dir / SPECIES_SUMMARY_CSV, summary_fields, summary_rows)
 
     uncertain_rows = [
         {"file_name": file_name, **row}
         for file_name, row in sorted(primary_rows.items())
         if float(row["score"]) < threshold
     ]
-    write_csv(output_dir / "uncertain.csv", ["file_name", *REQUIRED_COLUMNS, "score"], uncertain_rows)
+    write_csv(output_dir / UNCERTAIN_CSV, ["file_name", *REQUIRED_COLUMNS, "score"], uncertain_rows)
     stage_timings["report_writing"] = time.perf_counter() - report_started
     elapsed_seconds += stage_timings["report_writing"]
 
@@ -678,6 +697,7 @@ def main() -> int:
     stage_timings = {"species_file": 0.0, "model_load": 0.0, "candidate_text": 0.0, "image_inference": 0.0, "report_writing": 0.0}
     try:
         validate_output_directory(args.photo_dir, args.output_dir)
+        validate_species_report_paths(args.species_file, args.output_dir)
         print("Loading species file...")
         stage_started = time.perf_counter()
         species = load_species(args.species_file)
